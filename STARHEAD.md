@@ -18,6 +18,17 @@ until upstream has them.
 | Fix | Branch | Upstream PR |
 | --- | --- | --- |
 | A CDF whose `Model` is a `.cga` body loads that body as its base mesh. Before, such weapons exported as "has no attachments" or as only the bullet. | `fix/cdf-cga-base-model` | not opened yet |
+| `entity export` takes an item's material and tint palette from its `SGeometryResourceParams.Material` node when the record sets them there. They win over the geometry node's, the `SubGeometry` variant's and a CDF attachment's material, and over the palette named after the entity. Before, colour variants such as the Novikov Backpack Halcyon exported with the base material and no palette. Feature `item-material-palette`. | `feat/item-material-palette` | not opened yet |
+
+## Features
+
+`starbreaker features` prints the names of the fixes above that change export output, one per
+line; upstream builds and older fork releases have no such command. The exporter uses these names
+to tell a build with a fix from one without it, because the version stays upstream's (see Release).
+
+| Feature | Fix |
+| --- | --- |
+| `item-material-palette` | material and palette from `SGeometryResourceParams.Material` |
 
 ## Release
 

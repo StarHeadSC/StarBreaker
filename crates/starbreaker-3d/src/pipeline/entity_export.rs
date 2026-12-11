@@ -116,9 +116,17 @@ fn export_entity_payload_cached(
     let (geometry_path, material_path) = super::geometry_variant::resolve(
         db, record, opts.geometry_tag.as_deref(), geometry_path, material_path,
     )?;
+    // The item's own material (SGeometryResourceParams.Material) overrides the
+    // geometry node's, the SubGeometry variant's and the CDF attachment's.
+    let item_material = super::palette::query_component_material_path(db, record);
+    let material = match item_material {
+        Some(item_material) => MaterialSource::Item(item_material),
+        None => MaterialSource::Geometry(material_path),
+    };
+    let material_path = material.path().to_string();
 
     let (mesh, mtl_file, textures, nmc, skeleton_bones, primary_path, skeleton_source_path) =
-        load_geometry_parts(p4k, &geometry_path, &material_path, opts, png_cache, false)?;
+        load_geometry_parts(p4k, &geometry_path, &material, opts, png_cache, false)?;
 
     if !opts.material_mode.include_materials() {
         return Ok((
@@ -134,8 +142,13 @@ fn export_entity_payload_cached(
         ));
     }
 
-    let palette = opts.geometry_tag.as_deref()
-        .and_then(|tag| super::palette::query_geometry_variant_palette(db, record, tag))
+    // Same precedence for the palette: the item's own, then the SubGeometry
+    // variant's, then the geometry node's or the one named after the entity.
+    let palette = super::palette::query_component_tint_palette(db, record)
+        .or_else(|| {
+            opts.geometry_tag.as_deref()
+                .and_then(|tag| super::palette::query_geometry_variant_palette(db, record, tag))
+        })
         .or_else(|| query_tint_palette(db, record));
     Ok((
         mesh,
@@ -179,7 +192,7 @@ pub(crate) fn export_entity_from_paths_cached(
         load_geometry_parts(
             p4k,
             geometry_path,
-            material_path,
+            &MaterialSource::Geometry(material_path.to_string()),
             opts,
             png_cache,
             use_model_bbox,
@@ -212,12 +225,40 @@ pub(crate) fn export_entity_from_paths_cached(
     ))
 }
 
+/// Where an entity's material path comes from, which decides whether a CDF
+/// attachment's own `Material` may replace it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MaterialSource {
+    /// The geometry node (or its SubGeometry variant): a CDF attachment's
+    /// material takes priority, as before.
+    Geometry(String),
+    /// The item's `SGeometryResourceParams.Material` node: it wins over a CDF
+    /// attachment's material too.
+    Item(String),
+}
+
+impl MaterialSource {
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            MaterialSource::Geometry(path) | MaterialSource::Item(path) => path,
+        }
+    }
+
+    /// The material the primary part loads, given its CDF attachment's material.
+    pub(crate) fn for_primary_part<'a>(&'a self, attachment_material: Option<&'a str>) -> &'a str {
+        match self {
+            MaterialSource::Item(path) => path,
+            MaterialSource::Geometry(path) => attachment_material.unwrap_or(path),
+        }
+    }
+}
+
 /// Shared geometry loading: resolve parts, load skeleton, load + merge meshes.
 /// Returns (mesh, mtl, textures, nmc, skeleton_bones, primary_path, skeleton_source_path).
 fn load_geometry_parts(
     p4k: &MappedP4k,
     geometry_path: &str,
-    material_path: &str,
+    material: &MaterialSource,
     opts: &ExportOptions,
     png_cache: &mut PngCache,
     use_model_bbox: bool,
@@ -253,10 +294,9 @@ fn load_geometry_parts(
         }
     }
 
-    let effective_material = resolved.parts[0]
-        .material_override
-        .as_deref()
-        .unwrap_or(material_path);
+    let material_path = material.path();
+    let effective_material =
+        material.for_primary_part(resolved.parts[0].material_override.as_deref());
     let (mut mesh, mtl_file, textures, mut nmc) = load_single_mesh(
         p4k,
         &primary_path,
@@ -1061,4 +1101,118 @@ mod tests {
         assert!(resolved.skeleton_path.is_none());
     }
 
+    /// The item's own material beats a CDF attachment's; the geometry node's
+    /// does not, as before.
+    #[test]
+    fn item_material_wins_over_the_cdf_attachment_material() {
+        let item = MaterialSource::Item("objects/item_02.mtl".to_string());
+        assert_eq!(item.for_primary_part(Some("objects/cdf_01.mtl")), "objects/item_02.mtl");
+        assert_eq!(item.for_primary_part(None), "objects/item_02.mtl");
+
+        let node = MaterialSource::Geometry("objects/node.mtl".to_string());
+        assert_eq!(node.for_primary_part(Some("objects/cdf_01.mtl")), "objects/cdf_01.mtl");
+        assert_eq!(node.for_primary_part(None), "objects/node.mtl");
+        assert_eq!(MaterialSource::Geometry(String::new()).for_primary_part(None), "");
+    }
+
+    /// Records in `Data.p4k` (set `SC_DATA_P4K`; skipped without it): an item
+    /// that sets its material and palette only in `SGeometryResourceParams.Material`
+    /// exports with them; items that do not keep their earlier material and palette.
+    mod game_data {
+        use super::super::*;
+        use starbreaker_datacore::loadout::EntityIndex;
+
+        fn open() -> Option<(MappedP4k, Vec<u8>)> {
+            let path = std::env::var("SC_DATA_P4K").ok()?;
+            let Ok(p4k) = MappedP4k::open(std::path::Path::new(&path)) else {
+                eprintln!("SC_DATA_P4K set but Data.p4k could not be opened; skipping");
+                return None;
+            };
+            let dcb = p4k
+                .read_file("Data\\Game2.dcb")
+                .or_else(|_| p4k.read_file("Data\\Game.dcb"))
+                .expect("Game.dcb should be readable");
+            Some((p4k, dcb))
+        }
+
+        fn export<'a>(
+            db: &'a Database,
+            p4k: &MappedP4k,
+            entity: &str,
+            tag: Option<&str>,
+        ) -> (&'a Record, EntityPayload) {
+            let record = EntityIndex::new(db).find_record(entity).expect("entity record");
+            let opts = super::super::super::ExportOptions {
+                material_mode: MaterialMode::Colors,
+                lod_level: 0,
+                geometry_tag: tag.map(str::to_string),
+                ..Default::default()
+            };
+            (record, export_entity_payload(db, p4k, record, &opts).expect("entity export"))
+        }
+
+        fn palette_record(db: &Database, name: &str) -> mtl::TintPalette {
+            let tpt = db.struct_id("TintPaletteTree").expect("TintPaletteTree");
+            let record = db
+                .records_of_type(tpt)
+                .find(|r| {
+                    let full = db.resolve_string2(r.name_offset).to_lowercase();
+                    full.rsplit('.').next() == Some(name)
+                })
+                .expect("palette record");
+            super::super::super::palette::query_tint_from_record(db, record, None).expect("palette colours")
+        }
+
+        fn colours(p: &mtl::TintPalette) -> [[f32; 3]; 3] {
+            [p.primary, p.secondary, p.tertiary]
+        }
+
+        /// Novikov Backpack Halcyon: material `_01_02` and palette
+        /// `omc_utility_heavy_01_01_04` come only from the component's Material node.
+        #[test]
+        fn backpack_colour_variant_exports_its_own_material_and_palette() {
+            let Some((p4k, dcb)) = open() else { return };
+            let db = Database::from_bytes(&dcb).unwrap();
+            let (_, (_, mtl_file, _, _, palette, _, material_path, _, _)) =
+                export(&db, &p4k, "clda_env_heavy_backpack_01_02_04", None);
+            assert!(material_path.to_lowercase().ends_with("clda_env_heavy_backpack_01_02.mtl"), "{material_path}");
+            let source = mtl_file.and_then(|m| m.source_path).unwrap_or_default().to_lowercase();
+            assert!(source.contains("clda_env_heavy_backpack_01_02"), "loaded material {source}");
+            let palette = palette.expect("a palette");
+            assert_eq!(palette.source_name.as_deref(), Some("clda_env_heavy_backpack_01_02_04"));
+            assert_eq!(colours(&palette), colours(&palette_record(&db, "omc_utility_heavy_01_01_04")));
+        }
+
+        /// The component's palette also beats the Male SubGeometry's.
+        #[test]
+        fn component_palette_wins_over_the_tagged_sub_geometry() {
+            let Some((p4k, dcb)) = open() else { return };
+            let db = Database::from_bytes(&dcb).unwrap();
+            let (_, (_, _, _, _, palette, _, _, _, _)) =
+                export(&db, &p4k, "qrt_specialist_medium_arms_01_01_16", Some("Male"));
+            let own = colours(&palette_record(&db, "qrt_specialist_medium_01_01_16"));
+            let male = colours(&palette_record(&db, "qrt_specialist_medium_01_01_01"));
+            assert_ne!(own, male, "test needs two different palettes");
+            assert_eq!(colours(&palette.expect("a palette")), own);
+        }
+
+        /// Items without a component material keep the geometry node's
+        /// material and the palette `query_tint_palette` finds.
+        #[test]
+        fn items_without_a_component_material_are_unchanged() {
+            let Some((p4k, dcb)) = open() else { return };
+            let db = Database::from_bytes(&dcb).unwrap();
+            for entity in ["clda_env_heavy_backpack_01_01_01", "cds_armor_heavy_arms_01_01_01"] {
+                let tag = entity.contains("_arms_").then_some("Male");
+                let (record, (_, _, _, _, palette, _, material_path, _, _)) = export(&db, &p4k, entity, tag);
+                assert!(super::super::super::palette::query_component_material_path(&db, record).is_none(), "{entity}");
+                assert!(super::super::super::palette::query_component_tint_palette(&db, record).is_none(), "{entity}");
+                let before = tag
+                    .and_then(|t| super::super::super::palette::query_geometry_variant_palette(&db, record, t))
+                    .or_else(|| query_tint_palette(&db, record));
+                assert_eq!(palette.as_ref().map(colours), before.as_ref().map(colours), "{entity}");
+                assert!(!material_path.to_lowercase().contains("_01_02"), "{entity}: {material_path}");
+            }
+        }
+    }
 }
