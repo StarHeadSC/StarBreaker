@@ -166,7 +166,18 @@ enum Command {
         #[command(subcommand)]
         command: riglogic::RigLogicCommand,
     },
+    /// List the StarHead fork's export fixes, one name per line
+    ///
+    /// The version stays upstream's, so StarHead's exporter asks for these
+    /// names to tell a build with a fix from one without it.
+    Features,
 }
+
+/// Export fixes of the StarHead fork (STARHEAD.md), as `starbreaker features` prints them.
+const FEATURES: &[&str] = &[
+    // `entity export` takes material and palette from SGeometryResourceParams.Material.
+    "item-material-palette",
+];
 
 fn main() {
     let cli = Cli::parse();
@@ -219,6 +230,12 @@ fn main() {
         Command::Ui { command } => command.run(),
         Command::Animation { command } => command.run(),
         Command::Riglogic { command } => command.run(),
+        Command::Features => {
+            for feature in FEATURES {
+                println!("{feature}");
+            }
+            Ok(())
+        }
     };
 
     if let Err(e) = result {

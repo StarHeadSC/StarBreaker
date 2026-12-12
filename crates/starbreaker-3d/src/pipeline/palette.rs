@@ -653,6 +653,46 @@ pub(crate) fn query_tint_palette(db: &Database, record: &Record) -> Option<mtl::
     query_tint_from_record(db, palette_record, Some(short_name))
 }
 
+/// The item's own material from its `SGeometryResourceParams.Material` node, if it sets one.
+///
+/// Colour variants of an item (a backpack in another livery, a coin of another
+/// mint, a food bar of another flavour) often share one geometry node and set
+/// their own material here. It overrides the geometry node's material, a
+/// `SubGeometry` variant's, and a CDF attachment's.
+pub(crate) fn query_component_material_path(db: &Database, record: &Record) -> Option<String> {
+    let compiled = db
+        .compile_path::<String>(
+            record.struct_id(),
+            "Components[SGeometryResourceParams].Material.Material.path",
+        )
+        .ok()?;
+    db.query_single::<String>(&compiled, record)
+        .ok()
+        .flatten()
+        .filter(|path| !path.trim().is_empty())
+}
+
+/// The item's own tint palette from its `SGeometryResourceParams.Material` node, if it sets one.
+///
+/// Like [`query_component_material_path`], it overrides the palettes of the
+/// geometry node and its `SubGeometry` variants and the palette named after
+/// the entity. The palette keeps the entity's short name as its source name,
+/// as [`query_tint_palette`] does for the geometry node's palette.
+pub(crate) fn query_component_tint_palette(db: &Database, record: &Record) -> Option<mtl::TintPalette> {
+    let entity_name = db.resolve_string2(record.name_offset);
+    let short_name = entity_name
+        .rsplit('.')
+        .next()
+        .unwrap_or(entity_name)
+        .to_lowercase();
+    query_tint_from_path(
+        db,
+        record,
+        "Components[SGeometryResourceParams].Material.Palette.RootRecord.root",
+        Some(short_name),
+    )
+}
+
 pub(crate) fn query_related_tint_palettes(
     db: &Database,
     record: &Record,
