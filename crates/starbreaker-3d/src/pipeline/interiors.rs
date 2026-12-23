@@ -176,7 +176,7 @@ pub(crate) fn load_interiors(
     loaded
 }
 
-fn helper_node_name_matches(node_name: &str, helper_name: &str) -> bool {
+pub(crate) fn helper_node_name_matches(node_name: &str, helper_name: &str) -> bool {
     let node_name = node_name.to_ascii_lowercase();
     let helper_name = helper_name.to_ascii_lowercase();
     node_name == helper_name || node_name.ends_with(&format!("_{helper_name}"))
