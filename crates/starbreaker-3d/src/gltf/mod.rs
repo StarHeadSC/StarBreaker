@@ -2663,4 +2663,67 @@ mod tests {
         // Column-major: element [12] is translation X
         assert_eq!(matrix[12].as_f64().unwrap(), 10.0);
     }
+
+    /// A container authored on a hull helper carries only its offset from that
+    /// helper, so the GLB must nest it under the helper's node.
+    #[test]
+    fn write_glb_nests_an_interior_container_under_its_hull_helper() {
+        let identity3x4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let node = |name: &str, parent_index| NmcNode {
+            name: name.into(),
+            parent_index,
+            world_to_bone: identity3x4,
+            bone_to_world: identity3x4,
+            scale: [1.0, 1.0, 1.0],
+            geometry_type: 0,
+            properties: std::collections::HashMap::new(),
+        };
+        let mut interiors = crate::pipeline::LoadedInteriors::default();
+        interiors.containers.push(crate::pipeline::InteriorContainerData {
+            name: "hold".into(),
+            parent_entity_name: Some("EntityClassDefinition.Ship".into()),
+            parent_node_name: Some("animated_interior_hold".into()),
+            container_transform: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            placements: Vec::new(),
+            lights: Vec::new(),
+            palette: None,
+        });
+
+        let glb = write_glb(
+            GlbInput {
+                root_mesh: Some(triangle_mesh()),
+                root_materials: None,
+                root_textures: None,
+                root_nmc: Some(NodeMeshCombo {
+                    nodes: vec![node("Root", None), node("Animated_Interior_Hold", Some(0))],
+                    material_indices: vec![0, 0],
+                }),
+                root_palette: None,
+                skeleton_bones: Vec::new(),
+                children: Vec::new(),
+                interiors,
+                animations: Vec::new(),
+            },
+            &mut GlbLoaders {
+                load_textures: &mut |_, _| None,
+                load_interior_mesh: &mut |_| None,
+            },
+            &default_opts(),
+        )
+        .expect("write_glb failed");
+
+        let json = glb_json(&glb);
+        let nodes = json["nodes"].as_array().expect("nodes");
+        let index_of = |name: &str| {
+            nodes.iter().position(|n| n["name"] == name).unwrap_or_else(|| panic!("no node {name}")) as u64
+        };
+        let interior = index_of("interior_hold");
+        let parents: Vec<u64> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n["children"].as_array().is_some_and(|c| c.iter().any(|v| v == interior)))
+            .map(|(i, _)| i as u64)
+            .collect();
+        assert_eq!(parents, vec![index_of("Animated_Interior_Hold")]);
+    }
 }

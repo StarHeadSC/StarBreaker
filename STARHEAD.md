@@ -19,6 +19,7 @@ until upstream has them.
 | --- | --- | --- |
 | A CDF whose `Model` is a `.cga` body loads that body as its base mesh. Before, such weapons exported as "has no attachments" or as only the bullet. | `fix/cdf-cga-base-model` | not opened yet |
 | `entity export` takes an item's material and tint palette from its `SGeometryResourceParams.Material` node when the record sets them there. They win over the geometry node's, the `SubGeometry` variant's and a CDF attachment's material, and over the palette named after the entity. Before, colour variants such as the Novikov Backpack Halcyon exported with the base material and no palette. Feature `item-material-palette`. | `feat/item-material-palette` | not opened yet |
+| The GLB export nests an interior container authored on a hull helper or bone under that node. Before, it became a scene root and lost the node's offset: the Starlifter C2's cargo floor exported 6 m too high. Backport of upstream's `interior_container_parent` (0.4.0); drop it with the next upstream merge. Feature `interior-helper-parent`. | `fix/interior-helper-parent` | already fixed upstream |
 
 ## Features
 
@@ -29,6 +30,7 @@ to tell a build with a fix from one without it, because the version stays upstre
 | Feature | Fix |
 | --- | --- |
 | `item-material-palette` | material and palette from `SGeometryResourceParams.Material` |
+| `interior-helper-parent` | interior containers placed under their hull helper in the GLB export |
 
 ## Release
 

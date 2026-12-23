@@ -177,6 +177,7 @@ enum Command {
 const FEATURES: &[&str] = &[
     // `entity export` takes material and palette from SGeometryResourceParams.Material.
     "item-material-palette",
+    "interior-helper-parent",
 ];
 
 fn main() {
